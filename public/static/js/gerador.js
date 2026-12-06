@@ -1,7 +1,9 @@
 // ==============================
 //      GERADOR DE DEZENAS (10 jogos por vez)
-//      Modos: Aleatório e Monte Carlo (dezenas sorteadas com peso proporcional
-//      à frequência obtida em simulações, lida de /monte_carlo_data/*.json).
+//      Modos: Aleatório, Monte Carlo (dezenas sorteadas com peso proporcional
+//      à frequência obtida em simulações, lida de /monte_carlo_data/*.json)
+//      e Com filtros (somente Mega-Sena: sorteio aleatório que descarta combinações
+//      fora de faixas históricas de posição, soma, primos e dezenas próximas).
 //      Roda inteiramente no navegador: nada é enviado nem armazenado.
 // ==============================
 (function () {
@@ -13,7 +15,7 @@
     // Regras básicas de cada loteria (1 jogo simples)
     // arquivoMC = arquivo de simulação; sem ele, a loteria só tem o modo aleatório
     const LOTERIAS = {
-        megasena:   { nome: "Mega-Sena",    dezenas: 6,  max: 60, arquivoMC: "monte_carlo_data_megasena.json" },
+        megasena:   { nome: "Mega-Sena",    dezenas: 6,  max: 60, filtros: true, arquivoMC: "monte_carlo_data_megasena.json" },
         quina:      { nome: "Quina",        dezenas: 5,  max: 80, arquivoMC: "monte_carlo_data_quina.json" },
         duplasena:  { nome: "Dupla-Sena",   dezenas: 6,  max: 50, arquivoMC: "monte_carlo_data_duplasena.json" },
         lotofacil:  { nome: "Lotofácil",    dezenas: 15, max: 25, arquivoMC: "monte_carlo_data_lotofacil.json" },
@@ -78,6 +80,48 @@
         return escolhidas.sort((a, b) => a - b);
     }
 
+    // ---- Modo "Com filtros" (Mega-Sena) ----
+    // Faixa permitida para cada posição da combinação em ordem crescente [mín, máx]
+    const FILTRO_FAIXAS = [[1, 28], [2, 39], [6, 48], [14, 55], [23, 59], [33, 60]];
+    const FILTRO_PRIMOS = new Set([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59]);
+    const FILTRO_SOMA_MIN = 88;
+    const FILTRO_SOMA_MAX = 274;
+
+    // "d" = dezenas em ordem crescente
+    function passaFiltros(d) {
+        // 1) cada posição dentro da sua faixa
+        for (let i = 0; i < d.length; i++) {
+            if (d[i] < FILTRO_FAIXAS[i][0] || d[i] > FILTRO_FAIXAS[i][1]) return false;
+        }
+        // 2) evita 5 ou 6 números primos
+        let primos = 0;
+        let soma = 0;
+        for (let i = 0; i < d.length; i++) {
+            if (FILTRO_PRIMOS.has(d[i])) primos++;
+            soma += d[i];
+        }
+        if (primos >= 5) return false;
+        // 3) soma das dezenas dentro do intervalo
+        if (soma < FILTRO_SOMA_MIN || soma > FILTRO_SOMA_MAX) return false;
+        // 4) evita excesso de dezenas muito próximas (diferença <= 2): 4 ou 5 pares
+        let proximas = 0;
+        for (let i = 0; i < d.length - 1; i++) {
+            if (d[i + 1] - d[i] <= 2) proximas++;
+        }
+        if (proximas >= 4) return false;
+        return true;
+    }
+
+    // Sorteia ao acaso e repete até a combinação passar em todos os filtros
+    function sortearComFiltros(qtd, max) {
+        let d;
+        for (let t = 0; t < 10000; t++) {
+            d = sortearDezenas(qtd, max);
+            if (passaFiltros(d)) return d;
+        }
+        return d;   // segurança (na prática nunca é atingida)
+    }
+
     // Carrega (uma única vez por loteria) e valida os dados da simulação Monte Carlo
     const cacheMC = {};
     function carregarMC(chave) {
@@ -137,13 +181,16 @@
     const QTD_JOGOS = 10;
 
     // Gera UM jogo. dadosMC (opcional): dados já validados de carregarMC() → modo Monte Carlo
-    function gerarJogo(chave, dadosMC) {
+    // filtrado (opcional): true → modo Com filtros (só para loterias com regra.filtros)
+    function gerarJogo(chave, dadosMC, filtrado) {
         const regra = LOTERIAS[chave];
         const jogo = {};
         if (regra.colunas) {
             jogo.colunas = sortearColunas(regra.colunas, regra.maxColuna);
         } else if (dadosMC) {
             jogo.dezenas = sortearPonderado(dadosMC.itens, regra.dezenas);
+        } else if (filtrado && regra.filtros) {
+            jogo.dezenas = sortearComFiltros(regra.dezenas, regra.max);
         } else {
             jogo.dezenas = sortearDezenas(regra.dezenas, regra.max);
         }
@@ -157,19 +204,21 @@
     }
 
     // Gera os 10 jogos, todos com combinações diferentes entre si
-    function gerarJogos(chave, dadosMC) {
+    function gerarJogos(chave, dadosMC, filtrado) {
         const regra = LOTERIAS[chave];
         if (!regra) return null;
         const conjunto = { chave: chave, nome: regra.nome, metodo: "aleatorio", jogos: [] };
         if (dadosMC && !regra.colunas) {
             conjunto.metodo = "montecarlo";
             conjunto.simulacoes = dadosMC.simulacoes;
+        } else if (filtrado && regra.filtros) {
+            conjunto.metodo = "filtros";
         }
         const vistos = new Set();
         let tentativas = 0;
         while (conjunto.jogos.length < QTD_JOGOS && tentativas < QTD_JOGOS * 50) {
             tentativas++;
-            const jogo = gerarJogo(chave, dadosMC);
+            const jogo = gerarJogo(chave, dadosMC, conjunto.metodo === "filtros");
             const marca = (jogo.dezenas || jogo.colunas).join(",");
             if (vistos.has(marca)) continue;
             vistos.add(marca);
@@ -191,6 +240,7 @@
             linhas.push("(colunas 1 a " + c.jogos[0].colunas.length + ", nessa ordem)");
         }
         if (c.metodo === "montecarlo") linhas.push("(modo Monte Carlo)");
+        if (c.metodo === "filtros") linhas.push("(modo com filtros)");
         return linhas.join("\n");
     }
 
@@ -249,10 +299,41 @@
             return temMC() && selectModo && selectModo.value === "montecarlo";
         }
 
+        function temFiltros() {
+            const regra = LOTERIAS[select.value];
+            return !!(regra && regra.filtros);
+        }
+
+        function modoFiltros() {
+            return temFiltros() && selectModo && selectModo.value === "filtros";
+        }
+
+        // A opção "Com filtros" só existe no seletor quando a loteria escolhida é a Mega-Sena
+        const NOTA_MC = notaModo ? notaModo.textContent : "";
+        const NOTA_FILTROS = "No modo Com filtros, os jogos são sorteados ao acaso e só ficam os que passam por filtros " +
+            "baseados no histórico da Mega-Sena (faixa de cada posição, soma das dezenas, quantidade de primos e dezenas " +
+            "muito próximas). Os filtros apenas descartam combinações: é um método para entretenimento e não aumenta a chance de ganhar.";
+        const OPCAO_FILTROS = document.createElement("option");
+        OPCAO_FILTROS.value = "filtros";
+        OPCAO_FILTROS.textContent = "Com filtros";
+
         // O seletor de modo só aparece nas loterias que têm dados de simulação
         function atualizarModo() {
             if (areaModo) areaModo.hidden = !temMC();
-            if (notaModo) notaModo.hidden = !modoMC();
+            if (selectModo) {
+                const existe = selectModo.contains(OPCAO_FILTROS);
+                if (temFiltros() && !existe) {
+                    selectModo.appendChild(OPCAO_FILTROS);
+                } else if (!temFiltros() && existe) {
+                    if (selectModo.value === "filtros") selectModo.value = "aleatorio";
+                    selectModo.removeChild(OPCAO_FILTROS);
+                }
+            }
+            if (notaModo) {
+                if (modoFiltros()) notaModo.textContent = NOTA_FILTROS;
+                else if (modoMC()) notaModo.textContent = NOTA_MC;
+                notaModo.hidden = !(modoMC() || modoFiltros());
+            }
         }
 
         function mostrarVazio() {
@@ -311,6 +392,8 @@
             if (c.metodo === "montecarlo") {
                 const sims = c.simulacoes ? c.simulacoes.toLocaleString("pt-BR") + " simulações" : "simulações";
                 area.appendChild(criar("p", "gerador-vazio", "Modo Monte Carlo · " + sims));
+            } else if (c.metodo === "filtros") {
+                area.appendChild(criar("p", "gerador-vazio", "Modo com filtros"));
             } else if (c.avisoMC) {
                 area.appendChild(criar("p", "gerador-vazio",
                     "Não foi possível carregar os dados do Monte Carlo agora; estes jogos foram gerados no modo aleatório."));
@@ -325,7 +408,7 @@
             const atual = ++pedido;
 
             if (!modoMC()) {
-                const c = gerarJogos(chave);
+                const c = gerarJogos(chave, null, modoFiltros());
                 if (c) mostrarJogos(c);
                 return;
             }
